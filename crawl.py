@@ -28,7 +28,7 @@ import requests
 UA = "CareerDropsBot/1.0 (+https://careerdrops.com; contact@careerdrops.com)"
 DEFAULT_INGEST_URL = "https://careerdrops.com/api/public/ingest-jobs"
 MAX_AGE_DAYS = 180  # skip postings older than this (the site also filters by age)
-MAX_JOBS_PER_COMPANY = 500  # the ingest endpoint expires jobs missing from a request, so one request per company
+MAX_JOBS_PER_COMPANY = 2000  # the ingest endpoint expires jobs missing from a request, so one request per company
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ----------------------------------------------------------------------------
