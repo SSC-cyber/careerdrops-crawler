@@ -29,6 +29,7 @@ UA = "CareerDropsBot/1.0 (+https://careerdrops.com; contact@careerdrops.com)"
 DEFAULT_INGEST_URL = "https://careerdrops.com/api/public/ingest-jobs"
 MAX_AGE_DAYS = 180  # skip postings older than this (the site also filters by age)
 MAX_JOBS_PER_COMPANY = 2000  # the ingest endpoint expires jobs missing from a request, so one request per company
+DESCRIPTION_LIMIT = 20000  # Daily Sales Jobs accepts the full job text in `description`, up to 20,000 characters
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ----------------------------------------------------------------------------
@@ -44,6 +45,36 @@ def strip_html(text):
     s = re.sub(r"<br\s*/?>|</p>|</li>|</div>|</h\d>", " ", s, flags=re.I)
     s = re.sub(r"<[^>]+>", " ", s)
     return re.sub(r"\s+", " ", s).strip()
+
+
+def clean_lines(text):
+    """Tidy plain text but keep its line breaks: trim each line, at most one blank line in a row."""
+    s = str(text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+    lines = [re.sub(r"[ \t\f\v]+", " ", ln).strip() for ln in s.split("\n")]
+    s = "\n".join(lines)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+def html_to_text(text):
+    """Like strip_html, but keeps paragraphs, line breaks and bullet points (for the full description)."""
+    if not text:
+        return ""
+    s = html.unescape(html.unescape(str(text)))
+    s = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", s, flags=re.S | re.I)
+    s = re.sub(r"\s+", " ", s)  # newlines inside HTML are just spaces
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"<li[^>]*>", "\n- ", s, flags=re.I)
+    s = re.sub(r"</(p|div|h\d|ul|ol|tr|table|section|blockquote)>|<(p|div|h\d|ul|ol|table|section|blockquote)(\s[^>]*)?>",
+               "\n\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return clean_lines(s)
+
+
+def plain_or_html(plain, html_text):
+    """Prefer the feed's own plain text (already has line breaks); fall back to its HTML."""
+    if plain and str(plain).strip():
+        return clean_lines(html.unescape(str(plain)))
+    return html_to_text(html_text)
 
 
 def iso_from_ms(ms):
@@ -129,9 +160,23 @@ def norm_greenhouse(job, slug, company):
         "currency": cur,
         "employment_type": None,
         "summary": strip_html(job.get("content"))[:500],
+        "description": html_to_text(job.get("content")),
         "apply_url": job.get("absolute_url"),
         "posted_at": job.get("first_published") or job.get("updated_at"),
     }
+
+
+def lever_full_text(job):
+    """Lever splits a posting into an intro, headed lists (responsibilities, requirements...) and a closing part."""
+    parts = [plain_or_html(job.get("descriptionPlain"), job.get("description"))]
+    for lst in job.get("lists") or []:
+        heading = clean_lines(html.unescape(str(lst.get("text") or "")))
+        body = html_to_text(lst.get("content"))
+        if body and "- " not in body[:2]:
+            body = "\n".join("- " + ln if ln and not ln.startswith("- ") else ln for ln in body.split("\n"))
+        parts.append("\n".join(p for p in (heading, body) if p))
+    parts.append(plain_or_html(job.get("additionalPlain"), job.get("additional")))
+    return clean_lines("\n\n".join(p for p in parts if p))
 
 
 def norm_lever(job, slug, company):
@@ -150,6 +195,7 @@ def norm_lever(job, slug, company):
         "currency": sr.get("currency"),
         "employment_type": cat.get("commitment"),
         "summary": strip_html(job.get("descriptionPlain") or job.get("description"))[:500],
+        "description": lever_full_text(job),
         "apply_url": job.get("hostedUrl") or job.get("applyUrl"),
         "posted_at": iso_from_ms(job.get("createdAt")),
     }
@@ -180,6 +226,7 @@ def norm_ashby(job, slug, company):
         "currency": cur,
         "employment_type": job.get("employmentType"),
         "summary": strip_html(job.get("descriptionPlain") or job.get("descriptionHtml"))[:500],
+        "description": plain_or_html(job.get("descriptionPlain"), job.get("descriptionHtml")),
         "apply_url": job.get("jobUrl") or job.get("applyUrl"),
         "posted_at": job.get("publishedAt"),
     }
@@ -287,7 +334,7 @@ def is_sales(title):
 
 def clip(text, limit=480):
     """Trim to `limit` UTF-16 code units (how JS validators count; emoji count as 2)."""
-    text = text or ""
+    text = (text or "")[:limit]  # a char is at least one UTF-16 unit, so this never cuts too much
     while len(text.encode("utf-16-le")) // 2 > limit:
         text = text[:-1]
     return text
@@ -332,6 +379,9 @@ def process_company(session, comp, ingest_url, token, dry_run, delay):
         n["external_id"] = str(n["external_id"])
         n["summary"] = clip(n.get("summary"), 480)
         n["location"] = clip(n.get("location"), 480)
+        description = n.pop("description", None)
+        if SALES_ONLY and description:  # only the Daily Sales Jobs run sends the full text; CareerDrops is unchanged
+            n["description"] = clip(description, DESCRIPTION_LIMIT)
         if n["external_id"] in seen_ids:  # server rejects a batch with repeated IDs
             continue
         seen_ids.add(n["external_id"])
