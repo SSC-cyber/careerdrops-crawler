@@ -15,7 +15,8 @@ GH = {"jobs": [{"id": 111, "title": "Account Executive", "location": {"name": "R
                {"id": 112, "title": "", "absolute_url": "x"}]}
 LV = [{"id": "abc", "text": "Support Specialist", "categories": {"location": "Berlin", "commitment": "Full-time"},
        "workplaceType": "hybrid", "hostedUrl": "https://jobs.lever.co/acme/abc", "createdAt": int((__import__("time").time() - 30*86400) * 1000),
-       "descriptionPlain": "Help customers.", "salaryRange": {"currency": "EUR", "interval": "per-hour-wage", "min": 20, "max": 30}}]
+       "descriptionPlain": "Help customers.", "lists": [{"text": "What you'll do", "content": "<li>Answer tickets</li><li>Fix &amp; follow up</li>"}],
+       "additionalPlain": "Apply today.", "salaryRange": {"currency": "EUR", "interval": "per-hour-wage", "min": 20, "max": 30}}]
 AS = {"jobs": [{"id": "x1", "title": "Designer", "location": "Lagos", "isRemote": True, "employmentType": "FullTime",
                 "jobUrl": "https://jobs.ashbyhq.com/acme/x1", "publishedAt": "2026-10-20T00:00:00Z", "descriptionPlain": "Design things.",
                 "compensation": {"summaryComponents": [{"compensationType": "Salary", "interval": "1 YEAR", "currencyCode": "USD", "minValue": 80000, "maxValue": 100000}]}},
@@ -42,8 +43,14 @@ def main():
     g = crawl.norm_greenhouse(GH["jobs"][0], "acme", "Acme")
     assert g["external_id"] == "111" and g["remote"] is True and g["salary_min"] == 90000 and g["salary_max"] == 140000, g
     assert g["summary"] == "Sell & grow Quota", g["summary"]
+    assert g["description"] == "Sell & grow\n\n- Quota", repr(g["description"])
     l = crawl.norm_lever(LV[0], "acme", "Acme")
     assert l["remote"] is False and l["salary_min"] == 20 * 2080 and l["posted_at"].startswith(str(__import__("datetime").date.today().year)) or l["posted_at"].startswith(str(__import__("datetime").date.today().year - 1)), l
+    assert l["description"] == "Help customers.\n\nWhat you'll do\n- Answer tickets\n- Fix & follow up\n\nApply today.", repr(l["description"])
+    assert crawl.html_to_text("<p>One<br>Two</p><p>Three</p>") == "One\nTwo\n\nThree"
+    long_text = "x" * 25000
+    assert len(crawl.clip(long_text, crawl.DESCRIPTION_LIMIT)) == 20000
+    assert len(crawl.clip("\U0001F600" * 15000, crawl.DESCRIPTION_LIMIT)) == 10000  # emoji count as 2
     a = crawl.norm_ashby(AS["jobs"][0], "acme", "Acme")
     assert a["remote"] is True and a["salary_min"] == 80000 and a["employment_type"] == "FullTime", a
 
@@ -68,6 +75,19 @@ def main():
     assert len(received) == 3 and all(set(b) == {"source_ats", "company_slug", "company_name", "jobs"} for b in received)
     # greenhouse job without a title is dropped
     assert len(received[0]["jobs"]) == 1
+    # the CareerDrops run sends no description (payload unchanged)
+    assert all("description" not in j for b in received for j in b["jobs"]), received
+
+    # the Daily Sales Jobs run (--sales-only) sends the full text in `description`, next to `summary`
+    crawl.SALES_ONLY = True
+    received.clear()
+    GH["jobs"][0]["content"] = "&lt;p&gt;Sell&lt;/p&gt;" + "&lt;p&gt;" + "y" * 30000 + "&lt;/p&gt;"
+    r = crawl.process_company(s, {"ats": "greenhouse", "slug": "acme", "name": "Acme"}, url, "secret", False, 0)
+    assert not r["error"] and r["sent"] == 1, r
+    job = received[0]["jobs"][0]
+    assert job["description"].startswith("Sell\n\nyyy") and len(job["description"]) == 20000, len(job["description"])
+    assert len(job["summary"]) <= 480
+    crawl.SALES_ONLY = False
 
     # CLI end-to-end on the seed list (dry run) using the fake feeds
     os.environ["INGEST_TOKEN"] = "secret"

@@ -16,6 +16,7 @@ Actions tab -> "Crawl career pages" -> Run workflow.
 `python tests/selftest.py` runs offline with fake data.
 
 ## Notes
+- The Daily Sales Jobs run (`--sales-only`, workflow "Crawl sales jobs for Daily Sales Jobs") also sends `description`: the full job text with its line breaks, up to 20,000 characters, next to the short `summary`. The CareerDrops run does not send it.
 - Company names containing words in `agency_names.txt` are skipped (staffing agencies).
 - Max 500 jobs per company per run (the endpoint expires jobs missing from a request).
 - Requests are polite: 8 at a time, short random pauses, a clear User-Agent.
